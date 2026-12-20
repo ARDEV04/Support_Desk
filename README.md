@@ -1,1 +1,159 @@
-# Support_Desk
+# SupportDesk
+
+A multi-tenant support management platform in the spirit of DevRev: customer **tickets**, engineering **issues**, **links** between them, **owners**, **teams** and **roles**, all scoped to an **organization**. The server enforces the consistency rules, so the data can't drift into a broken state.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ARDEV04/Support_Desk)
+
+**Stack:** FastAPI · SQLAlchemy 2 · Alembic · PostgreSQL · React 18 + TypeScript · TanStack Query · Vite · Docker · GitHub Actions
+
+![Overview](docs/overview.png)
+
+---
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Organizations | Create orgs, switch between them, and isolate all data per org (other orgs' items can't be seen or linked) |
+| Members & roles | `admin` manages people/teams and can delete; `agent` creates, edits, links and owns work; `viewer` has read-only access |
+| Teams | Route items to a team. If an item has a team, its owner must belong to that team |
+| Tickets | Customer-facing requests: `open → in_progress → awaiting_customer → resolved → closed`, plus a customer field |
+| Issues | Engineering work: `backlog → todo → in_progress → in_review → done / cancelled` |
+| Keys | Per-org, per-type numbering (`TKT-1`, `ISS-1`…), never reused, safe under concurrent creates |
+| Links | `relates to`, `blocks / is blocked by` and `duplicates / is duplicated by`, readable from both sides |
+| Activity | Append-only audit trail of every change, who made it and when, plus comments |
+| Views | Overview dashboard, filterable lists (status, priority, owner, team, search by title or key), "My work" |
+
+## Consistency rules (enforced server-side)
+
+These rules are what make the platform trustworthy. Each one has a test in `backend/tests/`.
+
+1. **Tenant isolation.** Every query is scoped to the caller's org. Non-members get `404`, not `403`, so org names can't be probed. Links and owners can't cross orgs.
+2. **Valid owners only.** An owner must be a member of the org, can't be a viewer, and must be on the item's team if it has one.
+3. **Membership changes cascade.** Removing someone from the org, demoting them to viewer, or taking them off a team unassigns their open items, and each change is logged.
+4. **Lifecycle transitions.** Status can only move along allowed transitions, `closed_at` is set and cleared automatically, and reopening works.
+5. **Tickets wait for their issues.** A ticket can't be resolved or closed while a linked issue is still open. Overriding it is explicit (`?force=true`) and recorded in the activity log.
+6. **Ripple updates.** When an issue moves to `done`, every linked ticket gets an activity entry, and the UI shows "ready to resolve".
+7. **One link per pair.** No self-links and no duplicates in either direction, so A-blocks-B and B-blocks-A can't both exist.
+8. **At least one admin.** The last admin can't be demoted or removed.
+9. **Safe numbering.** A per-org counter row is locked with `SELECT … FOR UPDATE` on Postgres, so concurrent creates never collide.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI[React + TS UI] -->|HTTP /api| API[FastAPI routers]
+  API --> DEPS[Auth + org context + role check]
+  DEPS --> SVC[services.py: business rules]
+  SVC --> ORM[SQLAlchemy models]
+  ORM --> PG[(PostgreSQL)]
+```
+
+* **Typed API client.** The frontend talks to a `Backend` interface (`frontend/src/backend/types.ts`), implemented by `http.ts`.
+* **Rules live in one place:** `backend/app/domain.py` + `services.py`, mirrored for display in `frontend/src/rules.ts`. `GET /api/meta` exposes the vocabulary.
+
+### Data model
+
+```mermaid
+erDiagram
+  ORGANIZATION ||--o{ MEMBERSHIP : has
+  USER ||--o{ MEMBERSHIP : joins
+  ORGANIZATION ||--o{ TEAM : has
+  TEAM ||--o{ TEAM_MEMBER : has
+  ORGANIZATION ||--o{ WORK_ITEM : owns
+  ORGANIZATION ||--o{ ORG_COUNTER : numbers
+  WORK_ITEM }o--|| USER : owner
+  WORK_ITEM }o--|| TEAM : team
+  WORK_ITEM ||--o{ WORK_LINK : source
+  WORK_ITEM ||--o{ WORK_LINK : target
+  WORK_ITEM ||--o{ COMMENT : has
+  WORK_ITEM ||--o{ ACTIVITY : logs
+```
+
+Tickets and issues share one `work_items` table, with `type` + a `(org_id, type, number)` unique key. Linking and listing are therefore uniform, while type-specific statuses stay validated.
+
+## Run it
+
+### Option A: Docker (everything)
+
+```bash
+docker compose up --build
+docker compose exec app python -m app.seed   # optional demo data
+```
+
+Open http://localhost:8000. If you loaded the demo data, sign in as `asha@acme.example.com` / `password123` (admin). Other demo users are `vikram@`, `meera@`, `rohan@` (agents) and `neha@` (viewer).
+
+### Option B: local development
+
+```bash
+# backend (SQLite by default; set DATABASE_URL for Postgres)
+cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+python -m app.seed
+uvicorn app.main:app --reload            # API docs at http://localhost:8000/docs
+
+# frontend (in another terminal)
+cd frontend
+npm install
+npm run dev                               # http://localhost:5173, proxies /api to :8000
+```
+
+### Deploy (free tier) on Render
+
+1. Click **Deploy to Render** above (or on render.com: **New → Blueprint**, then pick this repo).
+2. `render.yaml` creates a Postgres database and one web service (UI + API in a single container), and generates `JWT_SECRET` for you.
+3. Open the service URL, register, and create your organization. To load the demo data, run `python -m app.seed` from the service's Shell tab.
+
+The `Dockerfile` builds the UI and serves it from FastAPI. Since there is one origin, no CORS setup is needed. It works on any Docker host (Railway, Fly.io, a VM).
+
+## Tests
+
+```bash
+cd backend
+pytest -q                                                    # SQLite, fast
+TEST_DATABASE_URL=postgresql+psycopg2://user:pass@localhost/test pytest -q   # PostgreSQL
+```
+
+There are 20 API tests covering auth, tenant isolation, roles, numbering, transitions, linking rules, the ticket/issue close check, and membership cascades. CI (`.github/workflows/ci.yml`) runs them on SQLite and Postgres, checks that migrations apply, and builds both frontend variants.
+
+## API (selected)
+
+| Method | Path | Role |
+|---|---|---|
+| POST | `/api/auth/register`, `/api/auth/login` | any |
+| GET/POST | `/api/orgs` | signed in |
+| GET/POST/PATCH/DELETE | `/api/orgs/{slug}/members[/{user_id}]` | admin (list: any member) |
+| GET/POST/PATCH/DELETE | `/api/orgs/{slug}/teams[/{id}]`, `/teams/{id}/members` | admin (list: any member) |
+| GET | `/api/orgs/{slug}/items?type=&state=&status=&priority=&owner=me\|none\|id&team_id=&q=&sort=` | member |
+| POST | `/api/orgs/{slug}/items` | agent |
+| GET/PATCH/DELETE | `/api/orgs/{slug}/items/{KEY}` (`PATCH ?force=true` to override the close check) | member / agent / admin |
+| POST | `/api/orgs/{slug}/items/{KEY}/links` · DELETE `/links/{id}` | agent |
+| GET/POST | `/api/orgs/{slug}/items/{KEY}/comments` · GET `/activity` | member / agent |
+| GET | `/api/orgs/{slug}/stats` | member |
+
+Errors share one shape, `{"detail": "...", "code": "owner_not_in_team"}`, so the UI can react to specific rules. Full interactive docs are at `/docs`.
+
+## Project layout
+
+```
+backend/
+  app/
+    domain.py      statuses, transitions, link types, key format
+    services.py    business rules (validation, cascades, numbering, audit)
+    deps.py        auth + org context + role guard
+    routers/       auth, orgs+members, teams, items+links+comments
+    models.py      SQLAlchemy models with DB-level constraints
+    seed.py        demo data loaded through the real API
+  alembic/         migrations
+  tests/
+frontend/
+  src/backend/     Backend interface + http and live implementations
+  src/pages/       overview, lists, detail, members, teams, auth
+render.yaml · docker-compose.yml · Dockerfile · .github/workflows/ci.yml
+```
+
+## Ideas for next steps
+
+SLA timers and breach alerts · email/webhook notifications · customer portal · knowledge base · full-text search (Postgres `tsvector`) · CSV export · analytics on ticket resolution time.
