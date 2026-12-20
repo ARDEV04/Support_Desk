@@ -14,7 +14,10 @@ PEOPLE = [
     ("Meera Iyer", "meera@acme.example.com", "agent"),
     ("Rohan Das", "rohan@acme.example.com", "agent"),
     ("Neha Kapoor", "neha@acme.example.com", "viewer"),
+    ("Priya Nair", "priya@initech.example.com", "customer"),
+    ("Karan Mehta", "karan@globex.example.com", "customer"),
 ]
+COMPANIES = {"priya@initech.example.com": "Initech", "karan@globex.example.com": "Globex"}
 
 
 def main() -> None:
@@ -43,7 +46,7 @@ def main() -> None:
     c.post("/api/orgs", json={"name": "Acme Cloud", "slug": "acme"},
            headers={"Authorization": f"Bearer {tokens['asha@acme.example.com'][0]}"}).raise_for_status()
     for _, email, role in PEOPLE[1:]:
-        asha("POST", "/members", {"email": email, "role": role})
+        asha("POST", "/members", {"email": email, "role": role, "company": COMPANIES.get(email)})
 
     payments = asha("POST", "/teams", {"name": "Payments", "description": "Billing, refunds and invoices"})
     platform = asha("POST", "/teams", {"name": "Platform", "description": "Auth, infra and APIs"})
@@ -100,7 +103,42 @@ def main() -> None:
     meera("POST", f"/items/{i1}/comments", {"body": "Fix: dedupe on event id before creating the charge."})
     rohan("POST", f"/items/{t3}/comments", {"body": "Asked the customer for a HAR file to confirm the redirect."})
 
+    # Customers raise requests through the portal; an agent replies and waits on one of them.
+    priya, karan = as_("priya@initech.example.com"), as_("karan@globex.example.com")
+    p1 = priya("POST", "/portal/tickets", {"title": "Bulk invoice export times out", "priority": "high",
+                                           "description": "Exporting more than 500 invoices fails after 30 seconds."})["key"]
+    k1 = karan("POST", "/portal/tickets", {"title": "Need SAML SSO for our new subsidiary", "priority": "medium"})["key"]
+    vikram("POST", f"/items/{p1}/comments", {"body": "Thanks Priya, which date range were you exporting?"})
+    vikram("POST", f"/items/{p1}/comments", {"body": "Likely the PDF worker queue again.", "internal": True})
+    vikram("PATCH", f"/items/{p1}", {"status": "awaiting_customer", "owner_id": uid["vikram@acme.example.com"], "team_id": P})
+
+    # Age some tickets so the SLA views have breaches and near-misses to show.
+    _backdate({t3: 5, t5: 3.6, k1: 7.2, t4: 30})
+
     print("Demo data loaded. Sign in as asha@acme.example.com (admin) with password", PASSWORD)
+
+
+def _backdate(hours_by_key: dict[str, float]) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from . import domain
+    from .database import SessionLocal
+    from .models import Activity, WorkItem, utcnow
+
+    with SessionLocal() as db:
+        org_items = db.scalars(select(WorkItem)).unique().all()
+        for item in org_items:
+            hours = hours_by_key.get(item.key)
+            if hours is None or item.type != "ticket":
+                continue
+            shift = timedelta(hours=hours)
+            item.created_at = utcnow() - shift
+            for a in db.scalars(select(Activity).where(Activity.work_item_id == item.id, Activity.action == "created")):
+                a.created_at = item.created_at
+        db.commit()
+    _ = domain
 
 
 if __name__ == "__main__":

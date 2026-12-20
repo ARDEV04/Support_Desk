@@ -2,11 +2,15 @@
 
 A multi-tenant support management platform in the spirit of DevRev: customer **tickets**, engineering **issues**, **links** between them, **owners**, **teams** and **roles**, all scoped to an **organization**. The server enforces the consistency rules, so the data can't drift into a broken state.
 
+**Live:** https://supportdesk-hsu4.onrender.com · demo logins below (the free instance may take ~50s to wake up)
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ARDEV04/Support_Desk)
 
 **Stack:** FastAPI · SQLAlchemy 2 · Alembic · PostgreSQL · React 18 + TypeScript · TanStack Query · Vite · Docker · GitHub Actions
 
-![Overview](docs/overview.png)
+![Overview with SLA alerts](docs/overview.png)
+
+![Customer portal](docs/portal.png)
 
 ---
 
@@ -15,14 +19,18 @@ A multi-tenant support management platform in the spirit of DevRev: customer **t
 | Area | What you get |
 |---|---|
 | Organizations | Create orgs, switch between them, and isolate all data per org (other orgs' items can't be seen or linked) |
-| Members & roles | `admin` manages people/teams and can delete; `agent` creates, edits, links and owns work; `viewer` has read-only access |
+| Members & roles | `admin` manages people/teams and can delete; `agent` creates, edits, links and owns work; `viewer` has read-only access; `customer` uses the portal only |
 | Teams | Route items to a team. If an item has a team, its owner must belong to that team |
 | Tickets | Customer-facing requests: `open → in_progress → awaiting_customer → resolved → closed`, plus a customer field |
 | Issues | Engineering work: `backlog → todo → in_progress → in_review → done / cancelled` |
 | Keys | Per-org, per-type numbering (`TKT-1`, `ISS-1`…), never reused, safe under concurrent creates |
 | Links | `relates to`, `blocks / is blocked by` and `duplicates / is duplicated by`, readable from both sides |
 | Activity | Append-only audit trail of every change, who made it and when, plus comments |
-| Views | Overview dashboard, filterable lists (status, priority, owner, team, search by title or key), "My work" |
+| SLA timers | Per-org policy by priority. **First response** stops on an agent's public reply. **Resolution** stops on resolve/close and pauses while the ticket waits on the customer |
+| SLA alerts | Breached and at-risk (<25% time left) tickets on the overview, a dedicated alerts view with a sidebar badge, SLA badges in lists, and countdowns on each ticket |
+| Customer portal | `customer` role, tied to a company. Customers raise requests and follow their own tickets only. A customer reply resumes a paused ticket or reopens a resolved one |
+| Internal notes | Agents choose **Reply to customer** or **Internal note**. Notes never reach the portal |
+| Views | Overview dashboard, filterable lists (status, priority, owner, team, SLA state, search by title or key), "My work" |
 
 ## Consistency rules (enforced server-side)
 
@@ -36,7 +44,9 @@ These rules are what make the platform trustworthy. Each one has a test in `back
 6. **Ripple updates.** When an issue moves to `done`, every linked ticket gets an activity entry, and the UI shows "ready to resolve".
 7. **One link per pair.** No self-links and no duplicates in either direction, so A-blocks-B and B-blocks-A can't both exist.
 8. **At least one admin.** The last admin can't be demoted or removed.
-9. **Safe numbering.** A per-org counter row is locked with `SELECT … FOR UPDATE` on Postgres, so concurrent creates never collide.
+9. **Customers are walled off.** Customers get `403` on every internal endpoint. In the portal, another customer's ticket returns `404`. Customers can't own work or join teams, and turning someone into a customer unassigns their work.
+10. **SLA clocks are derived, not guessed.** Due times are computed from the policy, the pause history and the timestamps, so changing a ticket's priority or the policy immediately moves its deadlines.
+11. **Safe numbering.** A per-org counter row is locked with `SELECT … FOR UPDATE` on Postgres, so concurrent creates never collide.
 
 ## Architecture
 
@@ -81,7 +91,7 @@ docker compose up --build
 docker compose exec app python -m app.seed   # optional demo data
 ```
 
-Open http://localhost:8000. If you loaded the demo data, sign in as `asha@acme.example.com` / `password123` (admin). Other demo users are `vikram@`, `meera@`, `rohan@` (agents) and `neha@` (viewer).
+Open http://localhost:8000. If you loaded the demo data, sign in as `asha@acme.example.com` / `password123` (admin). Other demo users (same password) are `vikram@`, `meera@`, `rohan@` (agents) and `neha@` (viewer) at `acme.example.com`, plus customers `priya@initech.example.com` and `karan@globex.example.com`, who land in the portal.
 
 ### Option B: local development
 
@@ -104,7 +114,7 @@ npm run dev                               # http://localhost:5173, proxies /api 
 
 1. Click **Deploy to Render** above (or on render.com: **New → Blueprint**, then pick this repo).
 2. `render.yaml` creates a Postgres database and one web service (UI + API in a single container), and generates `JWT_SECRET` for you.
-3. Open the service URL, register, and create your organization. To load the demo data, run `python -m app.seed` from the service's Shell tab.
+3. Open the service URL. The demo org loads on first boot (`SEED_DEMO=true`). Set it to `false` for a clean install, then register and create your own organization.
 
 The `Dockerfile` builds the UI and serves it from FastAPI. Since there is one origin, no CORS setup is needed. It works on any Docker host (Railway, Fly.io, a VM).
 
@@ -116,7 +126,7 @@ pytest -q                                                    # SQLite, fast
 TEST_DATABASE_URL=postgresql+psycopg2://user:pass@localhost/test pytest -q   # PostgreSQL
 ```
 
-There are 20 API tests covering auth, tenant isolation, roles, numbering, transitions, linking rules, the ticket/issue close check, and membership cascades. CI (`.github/workflows/ci.yml`) runs them on SQLite and Postgres, checks that migrations apply, and builds both frontend variants.
+There are 27 tests covering SLA clocks (deterministic time), the customer portal's isolation, auth, tenant isolation, roles, numbering, transitions, linking rules, the ticket/issue close check, and membership cascades. CI (`.github/workflows/ci.yml`) runs them on SQLite and Postgres, checks that migrations apply, and builds both frontend variants.
 
 ## API (selected)
 
@@ -131,7 +141,10 @@ There are 20 API tests covering auth, tenant isolation, roles, numbering, transi
 | GET/PATCH/DELETE | `/api/orgs/{slug}/items/{KEY}` (`PATCH ?force=true` to override the close check) | member / agent / admin |
 | POST | `/api/orgs/{slug}/items/{KEY}/links` · DELETE `/links/{id}` | agent |
 | GET/POST | `/api/orgs/{slug}/items/{KEY}/comments` · GET `/activity` | member / agent |
-| GET | `/api/orgs/{slug}/stats` | member |
+| GET | `/api/orgs/{slug}/stats` (incl. `sla_breached`, `sla_at_risk`) | member |
+| GET/PUT | `/api/orgs/{slug}/sla` | member / admin |
+| GET | `/api/orgs/{slug}/items?sla=breached,at_risk&sort=sla` | member |
+| GET/POST | `/api/orgs/{slug}/portal/tickets` · GET `/portal/tickets/{KEY}` · POST `…/comments`, `…/close` | customer |
 
 Errors share one shape, `{"detail": "...", "code": "owner_not_in_team"}`, so the UI can react to specific rules. Full interactive docs are at `/docs`.
 
@@ -143,7 +156,7 @@ backend/
     domain.py      statuses, transitions, link types, key format
     services.py    business rules (validation, cascades, numbering, audit)
     deps.py        auth + org context + role guard
-    routers/       auth, orgs+members, teams, items+links+comments
+    routers/       auth, orgs+members+SLA policy, teams, items+links+comments, portal
     models.py      SQLAlchemy models with DB-level constraints
     seed.py        demo data loaded through the real API
   alembic/         migrations
@@ -156,4 +169,4 @@ render.yaml · docker-compose.yml · Dockerfile · .github/workflows/ci.yml
 
 ## Ideas for next steps
 
-SLA timers and breach alerts · email/webhook notifications · customer portal · knowledge base · full-text search (Postgres `tsvector`) · CSV export · analytics on ticket resolution time.
+Email/webhook notifications on SLA breach · business-hours SLA calendars · knowledge base in the portal · full-text search (Postgres `tsvector`) · CSV export · analytics on resolution time.

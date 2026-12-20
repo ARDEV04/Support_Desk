@@ -9,6 +9,7 @@ const ROLE_HELP: Record<Role, string> = {
   admin: "Manages members, teams and deletes items",
   agent: "Creates, updates, links and owns work",
   viewer: "Read-only access",
+  customer: "Uses the customer portal: raises and follows only their own requests",
 };
 
 export default function MembersPage() {
@@ -33,8 +34,8 @@ export default function MembersPage() {
   }
 
   async function changeRole(user: User, role: Role) {
-    if (role === "viewer") {
-      const ok = await confirm({ title: `Make ${user.name} a viewer?`, body: "Viewers can't own work, so their open items will be unassigned.", ok: "Change role" });
+    if (role === "viewer" || role === "customer") {
+      const ok = await confirm({ title: `Make ${user.name} a ${role}?`, body: role === "customer" ? "Customers only see the portal. Their open items will be unassigned and they'll leave every team." : "Viewers can't own work, so their open items will be unassigned.", ok: "Change role" });
       if (!ok) return;
     }
     await act(() => backend.changeRole(slug, user.id, role), "Role updated");
@@ -51,7 +52,7 @@ export default function MembersPage() {
             <tbody>
               {members.data!.map((m) => (
                 <tr key={String(m.user.id)}>
-                  <td><div className="stack" style={{ gap: 0 }}><Person user={m.user} />{m.user.email && <span className="faint" style={{ fontSize: 12, marginLeft: 28 }}>{m.user.email}</span>}</div></td>
+                  <td><div className="stack" style={{ gap: 0 }}><Person user={m.user} /><span className="faint" style={{ fontSize: 12, marginLeft: 28 }}>{[m.company, m.user.email].filter(Boolean).join(" · ")}</span></div></td>
                   <td>
                     {isAdmin ? (
                       <select className="select" value={m.role} onChange={(e) => changeRole(m.user, e.target.value as Role)} aria-label={`Role for ${m.user.name}`} title={ROLE_HELP[m.role]}>
@@ -83,6 +84,7 @@ function AddMember({ slug, existing }: { slug: string; existing: (string | numbe
   const act = useAction();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("agent");
+  const [company, setCompany] = useState("");
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<User[]>([]);
   const [picked, setPicked] = useState<User | null>(null);
@@ -97,8 +99,8 @@ function AddMember({ slug, existing }: { slug: string; existing: (string | numbe
   async function submit(e: FormEvent) {
     e.preventDefault();
     const who = live ? { userId: picked?.id } : { email };
-    const res = await act(() => backend.addMember(slug, who, role), "Member added");
-    if (res.ok) { setEmail(""); setQ(""); setPicked(null); setHits([]); }
+    const res = await act(() => backend.addMember(slug, who, role, company), "Member added");
+    if (res.ok) { setEmail(""); setQ(""); setPicked(null); setHits([]); setCompany(""); }
   }
 
   return (
@@ -125,6 +127,7 @@ function AddMember({ slug, existing }: { slug: string; existing: (string | numbe
         <select className="select" value={role} onChange={(e) => setRole(e.target.value as Role)} aria-label="Role">
           {ROLES.map((r) => <option key={r} value={r}>{label(r)}</option>)}
         </select>
+        {role === "customer" && <input className="input" placeholder="Company" value={company} onChange={(e) => setCompany(e.target.value)} aria-label="Company" style={{ width: 160 }} />}
         <button className="btn primary" disabled={live ? !picked : !email}>Add</button>
       </div>
       <p className="faint" style={{ fontSize: 12, margin: "8px 0 0" }}>

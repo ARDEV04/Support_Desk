@@ -45,3 +45,13 @@ export function useAction() {
     [qc, toast],
   );
 }
+
+/** Sign out: drop the token, mark "no user" and forget every org's cached data. */
+export function useSignOut() {
+  const qc = useQueryClient();
+  return useCallback(() => {
+    backend.logout();
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+    qc.setQueryData(["me"], null);
+  }, [qc]);
+}

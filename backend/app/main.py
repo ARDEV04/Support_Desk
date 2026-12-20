@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import domain
 from .config import settings
 from .errors import DomainError, domain_error_handler
-from .routers import auth, items, orgs, teams
+from .routers import auth, items, orgs, portal, teams
 
 app = FastAPI(
     title="SupportDesk API",
@@ -27,6 +27,7 @@ app.include_router(auth.router)
 app.include_router(orgs.router)
 app.include_router(teams.router)
 app.include_router(items.router)
+app.include_router(portal.router)
 
 
 @app.get("/api/health", tags=["meta"])
@@ -45,6 +46,7 @@ def meta():
         "terminal": {t: sorted(s) for t, s in domain.TERMINAL.items()},
         "link_types": {k: {"outgoing": v[0], "incoming": v[1]} for k, v in domain.LINK_TYPES.items()},
         "prefix": domain.PREFIX,
+        "sla_defaults": {p: {"response_minutes": r, "resolution_minutes": x} for p, (r, x) in domain.DEFAULT_SLA.items()},
     }
 
 

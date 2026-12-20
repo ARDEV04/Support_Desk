@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { backend, live } from "./backend";
-import { useMe, useOrg } from "./hooks";
+import { useMe, useOrg, useSignOut } from "./hooks";
 import { Avatar, Spinner, errMsg } from "./ui";
 import { Icon } from "./icons";
 import AuthPage from "./pages/AuthPage";
@@ -12,6 +12,8 @@ import WorkListPage from "./pages/WorkListPage";
 import WorkDetailPage from "./pages/WorkDetailPage";
 import MembersPage from "./pages/MembersPage";
 import TeamsPage from "./pages/TeamsPage";
+import PortalPage from "./pages/PortalPage";
+import SlaPolicyPage from "./pages/SlaPolicyPage";
 
 export default function App() {
   const qc = useQueryClient();
@@ -37,17 +39,20 @@ function OrgShell() {
   const { slug, org, error, isLoading } = useOrg();
   const me = useMe().data!;
   const navigate = useNavigate();
-  const qc = useQueryClient();
+  const signOut = useSignOut();
   const orgs = useQuery({ queryKey: ["orgs"], queryFn: () => backend.listOrgs() });
-  const stats = useQuery({ queryKey: ["stats", slug], queryFn: () => backend.stats(slug), enabled: !!org });
+  const isCustomer = org?.role === "customer";
+  const stats = useQuery({ queryKey: ["stats", slug], queryFn: () => backend.stats(slug), enabled: !!org && !isCustomer, refetchInterval: 60000 });
 
   if (isLoading) return <div className="center-screen"><Spinner /></div>;
   if (error || !org) return <Navigate to="/" replace />;
+  if (isCustomer) return <PortalPage org={org} />;
 
-  const nav = (to: string, text: string, icon: string, count?: number) => (
+  const alerts = (stats.data?.sla_breached ?? 0) + (stats.data?.sla_at_risk ?? 0);
+  const nav = (to: string, text: string, icon: string, count?: number, alert = false) => (
     <NavLink to={`/o/${slug}${to}`} end={to === ""} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
       <Icon name={icon} />{text}
-      {count != null && count > 0 && <span className="count">{count}</span>}
+      {count != null && count > 0 && <span className={`count${alert ? " alert" : ""}`}>{count}</span>}
     </NavLink>
   );
 
@@ -64,16 +69,18 @@ function OrgShell() {
         {nav("/tickets", "Tickets", "ticket", stats.data?.open_tickets)}
         {nav("/issues", "Issues", "issue", stats.data?.open_issues)}
         {nav("/mine", "My work", "mine", stats.data?.my_open)}
+        {nav("/alerts", "SLA alerts", "alert", alerts, (stats.data?.sla_breached ?? 0) > 0)}
         <h3 className="nav-section">Organization</h3>
         {nav("/teams", "Teams", "teams")}
         {nav("/members", "Members", "members")}
+        {nav("/sla", "SLA policy", "clock")}
         <div className="sidebar-foot">
           <Avatar user={me} size={26} />
           <div className="grow" style={{ lineHeight: 1.25 }}>
             <div className="ellipsis" style={{ fontWeight: 500 }}>{me.name}</div>
             <div className="faint" style={{ fontSize: 12, textTransform: "capitalize" }}>{org.role}</div>
           </div>
-          {!live && <button className="btn ghost sm" title="Sign out" aria-label="Sign out" onClick={() => { backend.logout(); qc.clear(); navigate("/"); }}><Icon name="logout" /></button>}
+          {!live && <button className="btn ghost sm" title="Sign out" aria-label="Sign out" onClick={() => { signOut(); navigate("/"); }}><Icon name="logout" /></button>}
         </div>
       </aside>
       <main className="main">
@@ -82,6 +89,8 @@ function OrgShell() {
           <Route path="tickets" element={<WorkListPage kind="ticket" />} />
           <Route path="issues" element={<WorkListPage kind="issue" />} />
           <Route path="mine" element={<WorkListPage kind="mine" />} />
+          <Route path="alerts" element={<WorkListPage kind="alerts" />} />
+          <Route path="sla" element={<SlaPolicyPage />} />
           <Route path="items/:key" element={<WorkDetailPage />} />
           <Route path="members" element={<MembersPage />} />
           <Route path="teams" element={<TeamsPage />} />

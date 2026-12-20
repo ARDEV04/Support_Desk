@@ -57,8 +57,10 @@ export const httpBackend: Backend = {
   createOrg: (name, slug) => call("POST", "/orgs", { name, slug: slug || null }),
   getOrg: (slug) => call("GET", org(slug)),
   listMembers: (slug) => call("GET", `${org(slug)}/members`),
-  addMember: (slug, who, role) => call("POST", `${org(slug)}/members`, { email: who.email, role }),
-  changeRole: (slug, userId, role) => call("PATCH", `${org(slug)}/members/${userId}`, { role }),
+  addMember: (slug, who, role, company) => call("POST", `${org(slug)}/members`, { email: who.email, role, company: company || null }),
+  changeRole: (slug, userId, role, company) => call("PATCH", `${org(slug)}/members/${userId}`, { role, company: company || null }),
+  getSla: (slug) => call("GET", `${org(slug)}/sla`),
+  setSla: (slug, rows) => call("PUT", `${org(slug)}/sla`, rows),
   removeMember: (slug, userId) => call("DELETE", `${org(slug)}/members/${userId}`),
 
   listTeams: (slug) => call("GET", `${org(slug)}/teams`),
@@ -86,7 +88,13 @@ export const httpBackend: Backend = {
   addLink: (slug, key, target_key, link_type) => call("POST", `${org(slug)}/items/${key}/links`, { target_key, link_type }),
   removeLink: (slug, linkId) => call("DELETE", `${org(slug)}/links/${linkId}`),
   listComments: (slug, key) => call("GET", `${org(slug)}/items/${key}/comments`),
-  addComment: (slug, key, body) => call("POST", `${org(slug)}/items/${key}/comments`, { body }),
+  addComment: (slug, key, body, internal) => call("POST", `${org(slug)}/items/${key}/comments`, { body, internal: !!internal }),
   deleteComment: (slug, id) => call("DELETE", `${org(slug)}/comments/${id}`),
   listActivity: (slug, key) => call("GET", `${org(slug)}/items/${key}/activity`),
+
+  portalList: (slug) => call("GET", `${org(slug)}/portal/tickets`),
+  portalCreate: (slug, input) => call("POST", `${org(slug)}/portal/tickets`, input),
+  portalGet: (slug, key) => call("GET", `${org(slug)}/portal/tickets/${key}`),
+  portalReply: (slug, key, body) => call("POST", `${org(slug)}/portal/tickets/${key}/comments`, { body }),
+  portalClose: (slug, key) => call("POST", `${org(slug)}/portal/tickets/${key}/close`),
 };

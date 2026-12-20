@@ -2,8 +2,10 @@
 
 import re
 
-ROLES = ("admin", "agent", "viewer")
-ROLE_RANK = {"viewer": 0, "agent": 1, "admin": 2}
+ROLES = ("admin", "agent", "viewer", "customer")
+# Customers sit below viewers: they never reach internal endpoints, only the portal.
+ROLE_RANK = {"customer": -1, "viewer": 0, "agent": 1, "admin": 2}
+STAFF_ROLES = ("admin", "agent", "viewer")
 
 ITEM_TYPES = ("ticket", "issue")
 PREFIX = {"ticket": "TKT", "issue": "ISS"}
@@ -62,3 +64,15 @@ def parse_key(key: str) -> tuple[str, int] | None:
 def slugify(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return (slug or "org")[:50]
+
+
+# ---------- SLA ----------
+# Default targets in minutes per priority: (first response, resolution).
+DEFAULT_SLA = {
+    "urgent": (60, 4 * 60),
+    "high": (4 * 60, 24 * 60),
+    "medium": (8 * 60, 3 * 24 * 60),
+    "low": (24 * 60, 7 * 24 * 60),
+}
+AT_RISK_FRACTION = 0.25  # "at risk" once less than 25% of the target time is left
+PAUSED_STATUS = "awaiting_customer"  # the resolution clock stops while we wait on the customer

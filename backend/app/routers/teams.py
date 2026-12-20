@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from .. import services
 from ..database import get_db
-from ..deps import OrgContext, get_org_ctx, require
+from ..deps import OrgContext, require, staff
 from ..errors import DomainError
 from ..models import Team, TeamMember
 from ..schemas import TeamCreate, TeamMemberAdd, TeamOut, TeamUpdate
@@ -28,7 +28,7 @@ def _ensure_unique_name(db: Session, org_id: int, name: str, exclude_id: int | N
 
 
 @router.get("", response_model=list[TeamOut])
-def list_teams(ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def list_teams(ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     teams = db.scalars(select(Team).where(Team.org_id == ctx.org.id).order_by(Team.name)).unique()
     return [_team_out(t) for t in teams]
 
@@ -72,8 +72,11 @@ def add_team_member(
     team_id: int, payload: TeamMemberAdd, ctx: OrgContext = Depends(require("admin")), db: Session = Depends(get_db)
 ):
     team = services.get_team(db, ctx.org.id, team_id)
-    if services.get_membership(db, ctx.org.id, payload.user_id) is None:
+    membership = services.get_membership(db, ctx.org.id, payload.user_id)
+    if membership is None:
         raise DomainError(422, "not_org_member", "Only members of this organization can join its teams")
+    if membership.role == "customer":
+        raise DomainError(422, "customer_in_team", "Customers can't join internal teams")
     if not team.has_member(payload.user_id):
         team.members.append(TeamMember(team_id=team.id, user_id=payload.user_id))
         db.commit()

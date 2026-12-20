@@ -18,3 +18,5 @@ services:
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
+      - key: SEED_DEMO   # loads the demo org on first boot; set to "false" for a clean install
+        value: "true"

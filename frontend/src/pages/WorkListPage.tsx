@@ -6,8 +6,9 @@ import { useOrg, useTeams, useMembers } from "../hooks";
 import { PRIORITIES, STATUSES, label, type ItemType } from "../rules";
 import { Loading, Person, Priority, StatusPill, TypeDot, timeAgo } from "../ui";
 import CreateItemModal from "../components/CreateItemModal";
+import { SlaBadge } from "../components/Sla";
 
-export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
+export default function WorkListPage({ kind }: { kind: ItemType | "mine" | "alerts" }) {
   const { slug, can } = useOrg();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -15,15 +16,17 @@ export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
   const members = useMembers().data ?? [];
   const teams = useTeams().data ?? [];
 
+  const alerts = kind === "alerts";
   const f: ItemFilters = {
-    type: kind === "mine" ? (params.get("type") as ItemType) || undefined : kind,
+    type: kind === "mine" ? (params.get("type") as ItemType) || undefined : alerts ? "ticket" : kind,
     owner: kind === "mine" ? "me" : params.get("owner") || undefined,
     state: (params.get("state") as "open" | "closed" | null) ?? (params.has("status") ? undefined : "open"),
     status: params.get("status") || undefined,
     priority: params.get("priority") || undefined,
     team_id: params.get("team") || undefined,
     q: params.get("q") || undefined,
-    sort: (params.get("sort") as ItemFilters["sort"]) || "updated",
+    sla: params.get("sla") || (alerts ? "breached,at_risk" : undefined),
+    sort: (params.get("sort") as ItemFilters["sort"]) || (alerts ? "sla" : "updated"),
   };
   if (params.get("state") === "all") f.state = undefined;
   const items = useQuery({ queryKey: ["items", slug, f], queryFn: () => backend.listItems(slug, f) });
@@ -34,15 +37,16 @@ export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
     if (k === "status" && v) next.delete("state");
     setParams(next, { replace: true });
   };
-  const statusOptions = useMemo(() => (kind === "mine" ? [...STATUSES.ticket, ...STATUSES.issue.filter((s) => s !== "in_progress")] : STATUSES[kind]), [kind]);
-  const title = kind === "ticket" ? "Tickets" : kind === "issue" ? "Issues" : "My work";
+  const statusOptions = useMemo(() => (kind === "mine" ? [...STATUSES.ticket, ...STATUSES.issue.filter((s) => s !== "in_progress")] : STATUSES[kind === "alerts" ? "ticket" : kind]), [kind]);
+  const title = kind === "ticket" ? "Tickets" : kind === "issue" ? "Issues" : kind === "alerts" ? "SLA alerts" : "My work";
+  const showSla = kind !== "issue";
   const stateValue = params.get("status") ? "" : params.get("state") ?? "open";
 
   return (
     <div className="page">
       <div className="page-head">
         <h1 className="grow">{title}</h1>
-        {can("agent") && (
+        {can("agent") && !alerts && (
           <button className="btn primary" onClick={() => setCreating(true)}>+ New {kind === "issue" ? "issue" : "ticket"}</button>
         )}
       </div>
@@ -75,7 +79,19 @@ export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
           <option value="">Any team</option>
           {teams.map((t) => <option key={String(t.id)} value={String(t.id)}>{t.name}</option>)}
         </select>
+        {showSla && (
+          <select className="select" value={params.get("sla") ?? (alerts ? "breached,at_risk" : "")} onChange={(e) => set("sla", e.target.value)} aria-label="SLA">
+            {!alerts && <option value="">Any SLA</option>}
+            <option value="breached,at_risk">Breached or at risk</option>
+            <option value="breached">Breached</option>
+            <option value="at_risk">At risk</option>
+            <option value="on_track">On track</option>
+            <option value="paused">Paused</option>
+            <option value="met">Met</option>
+          </select>
+        )}
         <select className="select" value={f.sort} onChange={(e) => set("sort", e.target.value)} aria-label="Sort">
+          {showSla && <option value="sla">SLA urgency</option>}
           <option value="updated">Recently updated</option>
           <option value="created">Newest</option>
           <option value="priority">Priority</option>
@@ -85,14 +101,14 @@ export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
       <div className="card">
         {items.isLoading ? <Loading /> : !items.data?.items.length ? (
           <div className="empty">
-            <div>No {title.toLowerCase()} match these filters.</div>
-            {can("agent") && kind !== "mine" && <button className="btn" style={{ marginTop: 12 }} onClick={() => setCreating(true)}>Create one</button>}
+            <div>{alerts ? "No SLA alerts. Every open ticket is on track." : `No ${title.toLowerCase()} match these filters.`}</div>
+            {can("agent") && kind !== "mine" && !alerts && <button className="btn" style={{ marginTop: 12 }} onClick={() => setCreating(true)}>Create one</button>}
           </div>
         ) : (
           <table className="table">
             <thead><tr>
               <th style={{ width: 96 }}>Key</th><th>Title</th><th>Status</th><th className="hide-sm">Priority</th>
-              <th className="hide-sm">Owner</th><th className="hide-sm">Team</th>{kind !== "issue" && <th className="hide-sm">Customer</th>}<th className="hide-sm">Updated</th>
+              {showSla && <th>SLA</th>}<th className="hide-sm">Owner</th><th className="hide-sm">Team</th>{kind !== "issue" && <th className="hide-sm">Customer</th>}<th className="hide-sm">Updated</th>
             </tr></thead>
             <tbody>
               {items.data.items.map((i) => (
@@ -101,6 +117,7 @@ export default function WorkListPage({ kind }: { kind: ItemType | "mine" }) {
                   <td style={{ fontWeight: 500, maxWidth: 380 }} className="ellipsis">{i.title}</td>
                   <td><StatusPill status={i.status} /></td>
                   <td className="hide-sm"><Priority p={i.priority} /></td>
+                  {showSla && <td><SlaBadge sla={i.sla} /></td>}
                   <td className="hide-sm" style={{ maxWidth: 160 }}><Person user={i.owner} /></td>
                   <td className="hide-sm muted">{i.team?.name ?? <span className="faint">—</span>}</td>
                   {kind !== "issue" && <td className="hide-sm muted ellipsis" style={{ maxWidth: 140 }}>{i.customer ?? <span className="faint">—</span>}</td>}

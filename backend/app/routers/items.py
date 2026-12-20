@@ -4,9 +4,10 @@ from sqlalchemy.orm import Session
 
 from .. import domain, services
 from ..database import get_db
-from ..deps import OrgContext, get_org_ctx, require
+from ..deps import OrgContext, require, staff
 from ..errors import DomainError, not_found
 from ..models import Activity, Comment, WorkItem, WorkLink, utcnow
+from ..schemas import SlaOut
 from ..schemas import (
     ActivityOut,
     CommentCreate,
@@ -29,6 +30,14 @@ PRIORITY_ORDER = case(
 )
 
 
+def item_out(item: WorkItem, policy: dict) -> WorkItemOut:
+    out = WorkItemOut.model_validate(item)
+    sla = services.compute_sla(item, policy)
+    if sla:
+        out.sla = SlaOut.model_validate(sla)
+    return out
+
+
 def _detail(db: Session, item: WorkItem) -> WorkItemDetail:
     links = []
     for link in services.links_of(db, item):
@@ -43,7 +52,7 @@ def _detail(db: Session, item: WorkItem) -> WorkItemDetail:
                 item=WorkItemSummary.model_validate(other),
             )
         )
-    base = WorkItemOut.model_validate(item).model_dump()
+    base = item_out(item, services.sla_policy(db, item.org_id)).model_dump()
     return WorkItemDetail(
         **base,
         links=links,
@@ -55,7 +64,7 @@ def _detail(db: Session, item: WorkItem) -> WorkItemDetail:
 # ---------- list & stats ----------
 @router.get("/items", response_model=WorkItemPage)
 def list_items(
-    ctx: OrgContext = Depends(get_org_ctx),
+    ctx: OrgContext = Depends(staff),
     db: Session = Depends(get_db),
     type: str | None = None,
     status: str | None = Query(None, description="Comma-separated statuses"),
@@ -64,7 +73,8 @@ def list_items(
     owner: str | None = Query(None, description="'me', 'none' or a user id"),
     team_id: int | None = None,
     q: str | None = None,
-    sort: str = Query("updated", pattern="^(updated|created|priority)$"),
+    sla: str | None = Query(None, description="Comma-separated SLA states: breached, at_risk, on_track, paused, met"),
+    sort: str = Query("updated", pattern="^(updated|created|priority|sla)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
@@ -93,6 +103,18 @@ def list_items(
         else:
             stmt = stmt.where(WorkItem.title.ilike(f"%{q.strip()}%"))
 
+    policy = services.sla_policy(db, ctx.org.id)
+    if sla or sort == "sla":
+        # SLA state depends on the clock, so it is computed in Python rather than SQL.
+        stmt = stmt.where(WorkItem.type == "ticket")
+        outs = [item_out(r, policy) for r in db.scalars(stmt).unique().all()]
+        if sla:
+            wanted = set(sla.split(","))
+            outs = [o for o in outs if o.sla and o.sla.state in wanted]
+        far = utcnow().replace(year=9999)
+        outs.sort(key=lambda o: (services.SLA_STATE_ORDER.index(o.sla.state), o.sla.next_due_at or far) if o.sla else (9, far))
+        return WorkItemPage(items=outs[offset:offset + limit], total=len(outs))
+
     total = db.scalar(select(func.count()).select_from(stmt.subquery()))
     order = {
         "updated": [WorkItem.updated_at.desc()],
@@ -100,11 +122,11 @@ def list_items(
         "priority": [PRIORITY_ORDER, WorkItem.updated_at.desc()],
     }[sort]
     rows = db.scalars(stmt.order_by(*order, WorkItem.id.desc()).limit(limit).offset(offset)).unique().all()
-    return WorkItemPage(items=[WorkItemOut.model_validate(r) for r in rows], total=total or 0)
+    return WorkItemPage(items=[item_out(r, policy) for r in rows], total=total or 0)
 
 
 @router.get("/stats", response_model=StatsOut)
-def stats(ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def stats(ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     rows = db.execute(
         select(WorkItem.type, WorkItem.status, func.count())
         .where(WorkItem.org_id == ctx.org.id)
@@ -116,7 +138,15 @@ def stats(ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db))
 
     terminal = list(domain.TERMINAL["ticket"] | domain.TERMINAL["issue"])
     open_q = select(func.count()).where(WorkItem.org_id == ctx.org.id, WorkItem.status.not_in(terminal))
+    policy = services.sla_policy(db, ctx.org.id)
+    open_tickets = db.scalars(
+        select(WorkItem).where(WorkItem.org_id == ctx.org.id, WorkItem.type == "ticket",
+                               WorkItem.status.not_in(list(domain.TERMINAL["ticket"])))
+    ).unique().all()
+    sla_states = [services.compute_sla(t, policy)["state"] for t in open_tickets]
     return StatsOut(
+        sla_breached=sla_states.count("breached"),
+        sla_at_risk=sla_states.count("at_risk"),
         open_tickets=sum(n for s, n in by["ticket"].items() if s not in domain.TERMINAL["ticket"]),
         open_issues=sum(n for s, n in by["issue"].items() if s not in domain.TERMINAL["issue"]),
         unassigned_open=db.scalar(open_q.where(WorkItem.owner_id.is_(None))) or 0,
@@ -161,7 +191,7 @@ def create_item(payload: WorkItemCreate, ctx: OrgContext = Depends(require("agen
 
 
 @router.get("/items/{key}", response_model=WorkItemDetail)
-def get_item(key: str, ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def get_item(key: str, ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     return _detail(db, services.get_item(db, ctx.org.id, key))
 
 
@@ -285,7 +315,7 @@ def remove_link(link_id: int, ctx: OrgContext = Depends(require("agent")), db: S
 
 # ---------- comments & activity ----------
 @router.get("/items/{key}/comments", response_model=list[CommentOut])
-def list_comments(key: str, ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def list_comments(key: str, ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     item = services.get_item(db, ctx.org.id, key)
     return db.scalars(
         select(Comment).where(Comment.work_item_id == item.id).order_by(Comment.created_at, Comment.id)
@@ -297,9 +327,12 @@ def add_comment(
     key: str, payload: CommentCreate, ctx: OrgContext = Depends(require("agent")), db: Session = Depends(get_db)
 ):
     item = services.get_item(db, ctx.org.id, key)
-    comment = Comment(work_item_id=item.id, author=ctx.user, body=payload.body.strip())
+    internal = payload.internal or item.type == "issue"  # issues are never customer-visible
+    comment = Comment(work_item_id=item.id, author=ctx.user, body=payload.body.strip(), internal=internal)
     db.add(comment)
-    services.log(db, item, ctx.user, "commented")
+    services.log(db, item, ctx.user, "commented", None, None, "internal" if internal else "public")
+    if services.record_first_response(item, ctx.role, internal):
+        services.log(db, item, ctx.user, "first_response")
     item.updated_at = utcnow()
     db.commit()
     db.refresh(comment)
@@ -307,7 +340,7 @@ def add_comment(
 
 
 @router.delete("/comments/{comment_id}", status_code=204)
-def delete_comment(comment_id: int, ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def delete_comment(comment_id: int, ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     comment = db.get(Comment, comment_id)
     item = db.get(WorkItem, comment.work_item_id) if comment else None
     if comment is None or item is None or item.org_id != ctx.org.id:
@@ -319,7 +352,7 @@ def delete_comment(comment_id: int, ctx: OrgContext = Depends(get_org_ctx), db: 
 
 
 @router.get("/items/{key}/activity", response_model=list[ActivityOut])
-def list_activity(key: str, ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def list_activity(key: str, ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     item = services.get_item(db, ctx.org.id, key)
     return db.scalars(
         select(Activity).where(Activity.work_item_id == item.id).order_by(Activity.created_at, Activity.id)

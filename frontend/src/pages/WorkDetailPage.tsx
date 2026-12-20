@@ -6,6 +6,8 @@ import { useAction, useMe, useMembers, useOrg, useTeams } from "../hooks";
 import { LINK_TYPES, PRIORITIES, label } from "../rules";
 import { Avatar, Loading, Person, Priority, StatusPill, TypeDot, errMsg, fullDate, timeAgo, useUI } from "../ui";
 import { OwnerSelect, TeamSelect, eligibleOwners } from "../components/OwnerTeamFields";
+import { SlaPanel, useNow } from "../components/Sla";
+import { liveSla } from "../rules";
 
 export default function WorkDetailPage() {
   const { slug, can } = useOrg();
@@ -21,6 +23,7 @@ export default function WorkDetailPage() {
   const comments = useQuery({ queryKey: ["comments", slug, key], queryFn: () => backend.listComments(slug, key) });
   const activity = useQuery({ queryKey: ["activity", slug, key], queryFn: () => backend.listActivity(slug, key) });
   const editable = can("agent");
+  const now = useNow();
 
   const [title, setTitle] = useState("");
   const [editingDesc, setEditingDesc] = useState(false);
@@ -70,6 +73,9 @@ export default function WorkDetailPage() {
         <span className="faint">/</span><TypeDot type={d.type} /><span className="key">{d.key}</span>
       </div>
 
+      {d.sla && liveSla(d.sla, now) === "breached" && !["resolved", "closed"].includes(d.status) && (
+        <div className="banner warn" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>⏱ This ticket has breached its SLA. {d.owner ? `${d.owner.name} owns it.` : "Nobody owns it yet. Assign an owner."}</div>
+      )}
       {d.type === "ticket" && d.open_linked_issues.length > 0 && (
         <div className="banner warn">⚠ Waiting on {d.open_linked_issues.length} open linked issue{d.open_linked_issues.length > 1 ? "s" : ""} ({d.open_linked_issues.join(", ")}). It can't be resolved until they're done, unless you override.</div>
       )}
@@ -111,7 +117,7 @@ export default function WorkDetailPage() {
             <Timeline comments={comments.data ?? []} activity={activity.data ?? []}
               canDelete={(c) => !!me && (sameId(c.author?.id, me.id) || can("admin"))}
               onDelete={(c) => act(() => backend.deleteComment(slug, c.id), "Comment deleted")} />
-            {editable && <CommentBox onSubmit={(body) => act(() => backend.addComment(slug, key, body))} />}
+            {editable && <CommentBox isTicket={d.type === "ticket"} customerName={d.customer} onSubmit={(body, internal) => act(() => backend.addComment(slug, key, body, internal))} />}
           </div>
         </div>
 
@@ -150,6 +156,7 @@ export default function WorkDetailPage() {
             <div className="prop"><span>Updated</span><span title={fullDate(d.updated_at)}>{timeAgo(d.updated_at)}</span></div>
             {d.closed_at && <div className="prop"><span>Closed</span><span title={fullDate(d.closed_at)}>{timeAgo(d.closed_at)}</span></div>}
           </div>
+          {d.sla && <SlaPanel sla={d.sla} />}
           {d.team && d.owner == null && editable && (
             <p className="faint" style={{ fontSize: 12, margin: "-6px 4px 0" }}>Owners are limited to members of the {d.team.name} team.</p>
           )}
@@ -232,6 +239,8 @@ function describe(a: Activity): string {
     case "link_added": return `linked: ${a.new_value}`;
     case "link_removed": return `removed link: ${a.old_value}`;
     case "linked_issue_done": return `completed linked issue ${a.new_value}`;
+    case "first_response": return "sent the first response";
+    case "customer_replied": return "replied from the customer portal";
     case "override": return `overrode the linked-issue check (${a.new_value})`;
     default: return a.action.replace(/_/g, " ");
   }
@@ -250,8 +259,8 @@ function Timeline({ comments, activity, canDelete, onDelete }: {
       {entries.map((e) => e.c ? (
         <div className="tl-item" key={`c${e.c.id}`}>
           <Avatar user={e.c.author} />
-          <div className="tl-comment">
-            <div className="row"><strong>{e.c.author?.name ?? "Someone"}</strong><span className="faint" title={fullDate(e.c.created_at)}>{timeAgo(e.c.created_at)}</span>
+          <div className={`tl-comment${e.c.internal ? " internal" : ""}`}>
+            <div className="row"><strong>{e.c.author?.name ?? "Someone"}</strong>{e.c.internal && <span className="note-tag">Internal note</span>}<span className="faint" title={fullDate(e.c.created_at)}>{timeAgo(e.c.created_at)}</span>
               <span className="grow" />{canDelete(e.c) && <button className="btn ghost sm" onClick={() => onDelete(e.c!)}>Delete</button>}
             </div>
             <div className="body">{e.c.body}</div>
@@ -267,19 +276,32 @@ function Timeline({ comments, activity, canDelete, onDelete }: {
   );
 }
 
-function CommentBox({ onSubmit }: { onSubmit: (body: string) => Promise<{ ok: boolean }> }) {
+function CommentBox({ onSubmit, isTicket, customerName }: {
+  onSubmit: (body: string, internal: boolean) => Promise<{ ok: boolean }>; isTicket: boolean; customerName: string | null;
+}) {
   const [body, setBody] = useState("");
+  const [internal, setInternal] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
     <form className="stack" style={{ padding: "0 16px 16px" }} onSubmit={async (e) => {
       e.preventDefault();
       if (!body.trim()) return;
       setBusy(true);
-      if ((await onSubmit(body)).ok) setBody("");
+      if ((await onSubmit(body, isTicket && internal)).ok) setBody("");
       setBusy(false);
     }}>
-      <textarea className="textarea" rows={3} placeholder="Add a comment…" value={body} onChange={(e) => setBody(e.target.value)} aria-label="Comment" />
-      <div className="row" style={{ justifyContent: "flex-end" }}><button className="btn primary" disabled={busy || !body.trim()}>Comment</button></div>
+      {isTicket && (
+        <div className="seg" role="group" aria-label="Reply type" style={{ alignSelf: "flex-start" }}>
+          <button type="button" className={!internal ? "on" : ""} onClick={() => setInternal(false)}>Reply to customer</button>
+          <button type="button" className={internal ? "on" : ""} onClick={() => setInternal(true)}>Internal note</button>
+        </div>
+      )}
+      <textarea className="textarea" rows={3} value={body} onChange={(e) => setBody(e.target.value)} aria-label="Comment"
+        style={internal && isTicket ? { background: "var(--warn-soft)" } : undefined}
+        placeholder={!isTicket ? "Add a comment for the team…" : internal ? "Only your team sees internal notes…" : `Reply${customerName ? ` to ${customerName}` : ""}. Visible in the customer portal…`} />
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        <button className="btn primary" disabled={busy || !body.trim()}>{!isTicket ? "Comment" : internal ? "Add note" : "Send reply"}</button>
+      </div>
     </form>
   );
 }

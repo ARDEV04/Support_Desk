@@ -4,10 +4,10 @@ from sqlalchemy.orm import Session
 
 from .. import domain, services
 from ..database import get_db
-from ..deps import OrgContext, get_current_user, get_org_ctx, require
+from ..deps import OrgContext, get_current_user, get_org_ctx, require, staff
 from ..errors import DomainError, not_found
-from ..models import Membership, Organization, User
-from ..schemas import MemberAdd, MemberOut, MemberUpdate, OrgCreate, OrgOut, OrgUpdate
+from ..models import Membership, Organization, SlaPolicy, User
+from ..schemas import MemberAdd, MemberOut, MemberUpdate, OrgCreate, OrgOut, OrgUpdate, SlaPolicyRow
 
 router = APIRouter(prefix="/api/orgs", tags=["organizations"])
 
@@ -17,7 +17,7 @@ def _org_out(org: Organization, role: str) -> OrgOut:
 
 
 def _member_out(m: Membership) -> MemberOut:
-    return MemberOut(user=m.user, role=m.role, joined_at=m.created_at)
+    return MemberOut(user=m.user, role=m.role, company=m.company, joined_at=m.created_at)
 
 
 @router.get("", response_model=list[OrgOut])
@@ -70,7 +70,7 @@ def rename_org(payload: OrgUpdate, ctx: OrgContext = Depends(require("admin")), 
 
 # ---------- members ----------
 @router.get("/{slug}/members", response_model=list[MemberOut])
-def list_members(ctx: OrgContext = Depends(get_org_ctx), db: Session = Depends(get_db)):
+def list_members(ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
     rows = db.scalars(
         select(Membership).join(Membership.user).where(Membership.org_id == ctx.org.id).order_by(User.name)
     ).unique()
@@ -86,7 +86,8 @@ def add_member(payload: MemberAdd, ctx: OrgContext = Depends(require("admin")), 
         raise DomainError(404, "user_not_found", "No account with that email yet. Ask them to sign up first.")
     if services.get_membership(db, ctx.org.id, user.id):
         raise DomainError(409, "already_member", f"{user.name} is already a member")
-    m = Membership(org_id=ctx.org.id, user_id=user.id, role=payload.role)
+    company = (payload.company or "").strip() or None if payload.role == "customer" else None
+    m = Membership(org_id=ctx.org.id, user_id=user.id, role=payload.role, company=company)
     db.add(m)
     db.commit()
     db.refresh(m)
@@ -104,9 +105,14 @@ def change_role(
         raise not_found("Member")
     if m.role == "admin" and payload.role != "admin" and services.admin_count(db, ctx.org.id) == 1:
         raise DomainError(409, "last_admin", "An organization needs at least one admin")
-    if payload.role == "viewer" and m.role != "viewer":
-        # Viewers can't own work, so hand their open items back to the queue.
+    if payload.role in ("viewer", "customer") and m.role in ("admin", "agent"):
+        # Viewers and customers can't own work, so hand their open items back to the queue.
         services.unassign_owner(db, ctx.org.id, m.user, ctx.user)
+    if payload.role == "customer":
+        services.remove_from_org_teams(db, ctx.org.id, m.user_id)
+        m.company = (payload.company or "").strip() or m.company
+    else:
+        m.company = None
     m.role = payload.role
     db.commit()
     return _member_out(m)
@@ -125,3 +131,27 @@ def remove_member(user_id: int, ctx: OrgContext = Depends(get_org_ctx), db: Sess
     services.remove_from_org_teams(db, ctx.org.id, user_id)
     db.delete(m)
     db.commit()
+
+
+# ---------- SLA policy ----------
+@router.get("/{slug}/sla", response_model=list[SlaPolicyRow])
+def get_sla(ctx: OrgContext = Depends(staff), db: Session = Depends(get_db)):
+    policy = services.sla_policy(db, ctx.org.id)
+    return [SlaPolicyRow(priority=p, response_minutes=policy[p][0], resolution_minutes=policy[p][1]) for p in domain.PRIORITIES]
+
+
+@router.put("/{slug}/sla", response_model=list[SlaPolicyRow])
+def set_sla(rows: list[SlaPolicyRow], ctx: OrgContext = Depends(require("admin")), db: Session = Depends(get_db)):
+    for row in rows:
+        if row.priority not in domain.PRIORITIES:
+            raise DomainError(422, "invalid_priority", f"Unknown priority '{row.priority}'")
+        if row.resolution_minutes < row.response_minutes:
+            raise DomainError(422, "invalid_sla", f"{row.priority}: resolution target must be at least the response target")
+        existing = db.get(SlaPolicy, (ctx.org.id, row.priority))
+        if existing:
+            existing.response_minutes, existing.resolution_minutes = row.response_minutes, row.resolution_minutes
+        else:
+            db.add(SlaPolicy(org_id=ctx.org.id, priority=row.priority,
+                             response_minutes=row.response_minutes, resolution_minutes=row.resolution_minutes))
+    db.commit()
+    return get_sla(ctx, db)

@@ -19,6 +19,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://supportdesk:supportdesk@db:5432/supportdesk
       JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string-in-production}
+      SEED_DEMO: ${SEED_DEMO:-true}
     depends_on:
       db:
         condition: service_healthy

@@ -51,16 +51,19 @@ class OrgOut(BaseModel):
 class MemberOut(BaseModel):
     user: UserOut
     role: str
+    company: str | None = None
     joined_at: datetime
 
 
 class MemberAdd(BaseModel):
     email: EmailStr
     role: str = "agent"
+    company: str | None = Field(default=None, max_length=200)
 
 
 class MemberUpdate(BaseModel):
     role: str
+    company: str | None = Field(default=None, max_length=200)
 
 
 # ---------- teams ----------
@@ -113,6 +116,27 @@ class WorkItemUpdate(BaseModel):
     customer: str | None = Field(default=None, max_length=200)
 
 
+class SlaClockOut(BaseModel):
+    due_at: datetime
+    met_at: datetime | None
+    state: str  # on_track | at_risk | breached | paused | met
+    target_minutes: int
+
+
+class SlaOut(BaseModel):
+    state: str
+    paused: bool
+    next_due_at: datetime | None
+    response: SlaClockOut
+    resolution: SlaClockOut
+
+
+class SlaPolicyRow(BaseModel):
+    priority: str
+    response_minutes: int = Field(gt=0, le=60 * 24 * 90)
+    resolution_minutes: int = Field(gt=0, le=60 * 24 * 365)
+
+
 class WorkItemOut(ORM):
     id: int
     key: str
@@ -129,6 +153,8 @@ class WorkItemOut(ORM):
     created_at: datetime
     updated_at: datetime
     closed_at: datetime | None
+    first_response_at: datetime | None = None
+    sla: SlaOut | None = None
 
 
 class WorkItemSummary(ORM):
@@ -166,11 +192,13 @@ class LinkCreate(BaseModel):
 
 class CommentCreate(BaseModel):
     body: str = Field(min_length=1, max_length=10000)
+    internal: bool = False
 
 
 class CommentOut(ORM):
     id: int
     body: str
+    internal: bool = False
     author: UserOut | None
     created_at: datetime
 
@@ -191,5 +219,46 @@ class StatsOut(BaseModel):
     unassigned_open: int
     my_open: int
     urgent_open: int
+    sla_breached: int = 0
+    sla_at_risk: int = 0
     tickets_by_status: dict[str, int]
     issues_by_status: dict[str, int]
+
+
+# ---------- customer portal ----------
+class PortalTicketCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=20000)
+    priority: str = "medium"
+
+
+class PortalReply(BaseModel):
+    body: str = Field(min_length=1, max_length=10000)
+
+
+class PortalTicketOut(BaseModel):
+    key: str
+    title: str
+    description: str
+    status: str
+    priority: str
+    agent_name: str | None
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+
+
+class PortalEvent(BaseModel):
+    kind: str  # "comment" | "status"
+    author_name: str
+    from_staff: bool
+    body: str | None = None
+    old_status: str | None = None
+    new_status: str | None = None
+    created_at: datetime
+
+
+class PortalTicketDetail(PortalTicketOut):
+    timeline: list[PortalEvent]
+    can_reply: bool
+    can_close: bool

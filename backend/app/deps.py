@@ -65,3 +65,13 @@ def require(min_role: str):
         return ctx
 
     return dependency
+
+
+# Staff = admin/agent/viewer. Customers never reach internal endpoints, only /portal.
+staff = require("viewer")
+
+
+def customer_only(ctx: OrgContext = Depends(get_org_ctx)) -> OrgContext:
+    if ctx.role != "customer":
+        raise DomainError(403, "not_customer", "The portal is for customers; staff use the main app")
+    return ctx

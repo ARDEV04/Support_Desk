@@ -98,7 +98,8 @@ def test_activity_trail(org):
     assert ("field_changed", "priority", "medium", "urgent") in summary
     assert ("field_changed", "owner", None, "Bob") in summary
     assert ("status_changed", "status", "open", "in_progress") in summary
-    assert ("commented", None, None, None) in summary
+    assert ("commented", None, None, "public") in summary
+    assert ("first_response", None, None, None) in summary
     assert all(a["actor"]["name"] == "Bob" for a in acts)
 
 
