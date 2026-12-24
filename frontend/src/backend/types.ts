@@ -66,6 +66,10 @@ export interface PortalEvent {
 }
 export interface PortalTicketDetail extends PortalTicket { timeline: PortalEvent[]; can_reply: boolean; can_close: boolean }
 
+/* assistant chat (staff) */
+export interface ChatTurn { role: "user" | "assistant"; content: string }
+export interface ChatReply { reply: string; ai: boolean; actions: { id: number; summary: string }[] }
+
 /** Errors carry the same {detail, code} shape in both modes. */
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -112,6 +116,10 @@ export interface Backend {
   addComment(slug: string, key: string, body: string, internal?: boolean): Promise<void>;
   deleteComment(slug: string, commentId: Id): Promise<void>;
   listActivity(slug: string, key: string): Promise<Activity[]>;
+  // assistant
+  assistantInfo(slug: string): Promise<{ ai: boolean }>;
+  assistantChat(slug: string, messages: ChatTurn[]): Promise<ChatReply>;
+  assistantDecide(slug: string, actionId: number, approve: boolean): Promise<{ result: string }>;
   // customer portal (role = customer)
   portalList(slug: string): Promise<PortalTicket[]>;
   portalCreate(slug: string, input: { title: string; description: string; priority: string }): Promise<PortalTicketDetail>;

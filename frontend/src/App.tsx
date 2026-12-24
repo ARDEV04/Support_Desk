@@ -5,6 +5,7 @@ import { backend, live } from "./backend";
 import { useMe, useOrg, useSignOut } from "./hooks";
 import { Avatar, Spinner, errMsg } from "./ui";
 import { Icon } from "./icons";
+import Assistant from "./components/Assistant";
 import AuthPage from "./pages/AuthPage";
 import HomePage from "./pages/HomePage";
 import OverviewPage from "./pages/OverviewPage";
@@ -97,6 +98,7 @@ function OrgShell() {
           <Route path="*" element={<Navigate to="" replace />} />
         </Routes>
       </main>
+      <Assistant key={slug} slug={slug} />
     </div>
   );
 }

@@ -30,7 +30,24 @@ A multi-tenant support management platform in the spirit of DevRev: customer **t
 | SLA alerts | Breached and at-risk (<25% time left) tickets on the overview, a dedicated alerts view with a sidebar badge, SLA badges in lists, and countdowns on each ticket |
 | Customer portal | `customer` role, tied to a company. Customers raise requests and follow their own tickets only. A customer reply resumes a paused ticket or reopens a resolved one |
 | Internal notes | Agents choose **Reply to customer** or **Internal note**. Notes never reach the portal |
+| Assistant | A chat button on every staff page that answers from the desk's data and prepares changes for your approval ([details](#assistant)) |
 | Views | Overview dashboard, filterable lists (status, priority, owner, team, SLA state, search by title or key), "My work" |
+
+## Assistant
+
+Staff get a round chat button in the bottom corner. It can search tickets and issues (BM25 over titles, descriptions and comments), open one with its comments and links, and report desk stats. It can also prepare a reply or internal note, a status, priority or owner change, a new item, or a link.
+
+* **Nothing changes without approval.** A change is stored as a pending action and shown with Approve and Cancel. Only the person who asked can approve it, once, within 30 minutes.
+* **Same rules as the UI.** Approved actions run through the same route functions, and the role is checked again at that moment. Viewers can ask but not change; customers have no access.
+* **Scoped to the organization.** Every lookup is filtered by the caller's org.
+* **Ticket text is untrusted.** The model is told not to follow instructions inside it, and even if it did, it could only queue an action for you to read.
+* **Bounded.** At most 6 model steps per message, repeated calls are stopped, and each user is rate limited.
+
+**Two modes.** With `LLM_API_KEY` and `LLM_MODEL` set (any OpenAI-compatible API, `LLM_BASE_URL` to change provider), it understands free-form requests, and ticket text is sent to that provider. Without them, or if the provider fails, it runs in **command mode**, which understands fixed phrasings such as `breached tickets`, `show TKT-1`, `reply to TKT-1: …` or `assign TKT-1 to Meera`.
+
+Registration is open, so set a spending limit on the API key before using it on a public deployment.
+
+The agent loop is adapted from [ticket-resolution-agent](https://github.com/ARDEV04/ticket-resolution-agent). Code: `backend/app/assistant/`.
 
 ## Consistency rules (enforced server-side)
 
@@ -126,7 +143,7 @@ pytest -q                                                    # SQLite, fast
 TEST_DATABASE_URL=postgresql+psycopg2://user:pass@localhost/test pytest -q   # PostgreSQL
 ```
 
-There are 27 tests covering SLA clocks (deterministic time), the customer portal's isolation, auth, tenant isolation, roles, numbering, transitions, linking rules, the ticket/issue close check, and membership cascades. CI (`.github/workflows/ci.yml`) runs them on SQLite and Postgres, checks that migrations apply, and builds both frontend variants.
+There are 59 tests covering the assistant's approval flow and isolation, SLA clocks (deterministic time), the customer portal's isolation, auth, tenant isolation, roles, numbering, transitions, linking rules, the ticket/issue close check, and membership cascades. CI (`.github/workflows/ci.yml`) runs them on SQLite and Postgres, checks that migrations apply, and builds both frontend variants.
 
 ## API (selected)
 
@@ -143,6 +160,7 @@ There are 27 tests covering SLA clocks (deterministic time), the customer portal
 | GET/POST | `/api/orgs/{slug}/items/{KEY}/comments` · GET `/activity` | member / agent |
 | GET | `/api/orgs/{slug}/stats` (incl. `sla_breached`, `sla_at_risk`) | member |
 | GET/PUT | `/api/orgs/{slug}/sla` | member / admin |
+| POST | `/api/orgs/{slug}/assistant/chat` · `/assistant/actions/{id}/approve`, `…/reject` | member (approve, reject: agent) |
 | GET | `/api/orgs/{slug}/items?sla=breached,at_risk&sort=sla` | member |
 | GET/POST | `/api/orgs/{slug}/portal/tickets` · GET `/portal/tickets/{KEY}` · POST `…/comments`, `…/close` | customer |
 
@@ -155,8 +173,9 @@ backend/
   app/
     domain.py      statuses, transitions, link types, key format
     services.py    business rules (validation, cascades, numbering, audit)
+    assistant/     chat agent: model adapter, tools, command mode
     deps.py        auth + org context + role guard
-    routers/       auth, orgs+members+SLA policy, teams, items+links+comments, portal
+    routers/       auth, orgs+members+SLA policy, teams, items+links+comments, portal, assistant
     models.py      SQLAlchemy models with DB-level constraints
     seed.py        demo data loaded through the real API
   alembic/         migrations

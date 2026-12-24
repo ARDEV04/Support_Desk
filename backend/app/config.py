@@ -22,5 +22,11 @@ class Settings:
             if o.strip()
         ]
 
+        # Assistant chat. Without a key and model it runs in command mode.
+        self.llm_api_key: str = os.getenv("LLM_API_KEY", "")
+        self.llm_model: str = os.getenv("LLM_MODEL", "")
+        self.llm_base_url: str = os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
+        self.assistant_rate_per_minute: int = int(os.getenv("ASSISTANT_RATE_PER_MINUTE", "20"))
+
 
 settings = Settings()

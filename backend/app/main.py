@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import domain
 from .config import settings
 from .errors import DomainError, domain_error_handler
-from .routers import auth, items, orgs, portal, teams
+from .routers import assistant, auth, items, orgs, portal, teams
 
 app = FastAPI(
     title="SupportDesk API",
@@ -28,6 +28,7 @@ app.include_router(orgs.router)
 app.include_router(teams.router)
 app.include_router(items.router)
 app.include_router(portal.router)
+app.include_router(assistant.router)
 
 
 @app.get("/api/health", tags=["meta"])

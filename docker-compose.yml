@@ -20,6 +20,9 @@ services:
       DATABASE_URL: postgresql+psycopg2://supportdesk:supportdesk@db:5432/supportdesk
       JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string-in-production}
       SEED_DEMO: ${SEED_DEMO:-true}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
     depends_on:
       db:
         condition: service_healthy

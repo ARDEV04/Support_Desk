@@ -20,3 +20,10 @@ services:
         generateValue: true
       - key: SEED_DEMO   # loads the demo org on first boot; set to "false" for a clean install
         value: "true"
+      # Assistant chat: fill these in the Render dashboard, or leave empty for command mode.
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_BASE_URL
+        sync: false

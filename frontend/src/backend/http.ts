@@ -92,6 +92,10 @@ export const httpBackend: Backend = {
   deleteComment: (slug, id) => call("DELETE", `${org(slug)}/comments/${id}`),
   listActivity: (slug, key) => call("GET", `${org(slug)}/items/${key}/activity`),
 
+  assistantInfo: (slug) => call("GET", `${org(slug)}/assistant`),
+  assistantChat: (slug, messages) => call("POST", `${org(slug)}/assistant/chat`, { messages }),
+  assistantDecide: (slug, id, approve) => call("POST", `${org(slug)}/assistant/actions/${id}/${approve ? "approve" : "reject"}`),
+
   portalList: (slug) => call("GET", `${org(slug)}/portal/tickets`),
   portalCreate: (slug, input) => call("POST", `${org(slug)}/portal/tickets`, input),
   portalGet: (slug, key) => call("GET", `${org(slug)}/portal/tickets/${key}`),
